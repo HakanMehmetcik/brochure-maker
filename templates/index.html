@@ -161,6 +161,17 @@
     }
     @keyframes spin { to { transform: rotate(360deg); } }
     .hidden { display: none !important; }
+
+    .security-bar {
+      display: flex; align-items: center; gap: .5rem;
+      background: #f0fdf4; border: 1px solid #bbf7d0;
+      border-radius: 8px; padding: .55rem 1rem;
+      font-size: .82rem; color: #15803d;
+      width: 100%; max-width: 780px; margin-bottom: .75rem;
+    }
+    .security-bar svg { flex-shrink: 0; }
+
+    input:disabled { background: #f8fafc; color: var(--muted); cursor: not-allowed; }
   </style>
 </head>
 <body>
@@ -169,6 +180,11 @@
   <h1>BrochureAI</h1>
   <p>Turn any website into a professional brochure, pitch, or call-for-applications — instantly</p>
 </header>
+
+<div class="security-bar">
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+  Your API key never leaves your browser — page scraping happens on our server, text generation goes directly from your browser to the LLM provider.
+</div>
 
 <!-- ── Settings card ── -->
 <div class="card" id="settings-card">
@@ -189,6 +205,7 @@
           <option value="deepseek">DeepSeek (cheapest)</option>
           <option value="openai">OpenAI</option>
           <option value="groq">Groq (free tier)</option>
+          <option value="ollama">Ollama (local, free)</option>
           <option value="custom">Custom</option>
         </select>
       </div>
@@ -281,13 +298,15 @@
   const PRESET_CONFIG = {{ preset_config | safe }};
 
   const PROVIDERS = {
-    deepseek: { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat',
-                note: 'Get a free key at <a href="https://platform.deepseek.com" target="_blank">platform.deepseek.com</a>. Very cheap (~$0.07/M tokens).' },
-    openai:   { baseUrl: 'https://api.openai.com/v1',    model: 'gpt-4o-mini',
+    deepseek: { baseUrl: 'https://api.deepseek.com/v1',    model: 'deepseek-chat',           noKey: false,
+                note: 'Get a free key at <a href="https://platform.deepseek.com" target="_blank">platform.deepseek.com</a>. Very cheap (~$0.07 / M tokens).' },
+    openai:   { baseUrl: 'https://api.openai.com/v1',      model: 'gpt-4o-mini',             noKey: false,
                 note: 'Get a key at <a href="https://platform.openai.com" target="_blank">platform.openai.com</a>.' },
-    groq:     { baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile',
+    groq:     { baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile', noKey: false,
                 note: 'Free tier available at <a href="https://console.groq.com" target="_blank">console.groq.com</a>.' },
-    custom:   { baseUrl: '', model: '',
+    ollama:   { baseUrl: 'http://localhost:11434/v1',       model: 'llama3.2',                noKey: true,
+                note: '⚠️ Works only when running BrochureAI <strong>locally</strong>. <a href="https://ollama.com" target="_blank">Install Ollama</a>, pull a model (<code>ollama pull llama3.2</code>), then use it here for free.' },
+    custom:   { baseUrl: '', model: '',                                                        noKey: false,
                 note: 'Enter any OpenAI-compatible API base URL and model name.' },
   };
 
@@ -308,23 +327,33 @@
   function loadSettings() {
     const provider = localStorage.getItem('provider') || 'deepseek';
     providerSel.value = provider;
-    applyProvider(provider);
-    const savedKey = localStorage.getItem(`key_${provider}`) || '';
-    apiKeyInput.value = savedKey;
-    updateKeyBadge(savedKey);
-    const savedBaseUrl = localStorage.getItem(`baseUrl_${provider}`) || PROVIDERS[provider].baseUrl;
-    baseUrlInput.value = savedBaseUrl;
-    const savedModel = localStorage.getItem(`model_${provider}`) || PROVIDERS[provider].model;
-    modelInput.value = savedModel;
+    applyProvider(provider); // handles key, baseUrl, model, noKey state
   }
 
   function applyProvider(provider) {
     const cfg = PROVIDERS[provider];
     providerNote.innerHTML = cfg.note;
-    customUrlRow.classList.toggle('hidden', provider !== 'custom');
-    if (provider !== 'custom') {
-      baseUrlInput.value = localStorage.getItem(`baseUrl_${provider}`) || cfg.baseUrl;
-      modelInput.value   = localStorage.getItem(`model_${provider}`) || cfg.model;
+
+    // Show base URL field for Ollama and Custom
+    const showUrl = provider === 'custom' || provider === 'ollama';
+    customUrlRow.classList.toggle('hidden', !showUrl);
+    baseUrlInput.value = localStorage.getItem(`baseUrl_${provider}`) || cfg.baseUrl;
+    modelInput.value   = localStorage.getItem(`model_${provider}`)   || cfg.model;
+
+    // Ollama needs no API key
+    const keyRow = apiKeyInput.closest('.span2');
+    if (cfg.noKey) {
+      apiKeyInput.value       = 'ollama';
+      apiKeyInput.disabled    = true;
+      toggleKeyBtn.disabled   = true;
+      keyRow.style.opacity    = '0.4';
+      updateKeyBadge('ollama');
+    } else {
+      apiKeyInput.disabled    = false;
+      toggleKeyBtn.disabled   = false;
+      keyRow.style.opacity    = '1';
+      apiKeyInput.value       = localStorage.getItem(`key_${provider}`) || '';
+      updateKeyBadge(apiKeyInput.value);
     }
   }
 
@@ -359,19 +388,21 @@
   });
 
   saveKeyBtn.addEventListener('click', () => {
-    const p = providerSel.value;
-    localStorage.setItem(`key_${p}`, apiKeyInput.value);
-    localStorage.setItem(`model_${p}`, modelInput.value);
+    const p   = providerSel.value;
+    const cfg = PROVIDERS[p];
+    if (!cfg.noKey) localStorage.setItem(`key_${p}`, apiKeyInput.value);
+    localStorage.setItem(`model_${p}`,   modelInput.value);
     localStorage.setItem(`baseUrl_${p}`, baseUrlInput.value);
-    updateKeyBadge(apiKeyInput.value);
+    localStorage.setItem('provider', p);
+    updateKeyBadge(cfg.noKey ? 'ollama' : apiKeyInput.value);
     settingsBody.classList.add('hidden');
     chevron.classList.remove('open');
   });
 
-  // Auto-open settings if no key set
+  // Auto-open settings if no key set (skip for noKey providers like Ollama)
   loadSettings();
   const currentProvider = localStorage.getItem('provider') || 'deepseek';
-  if (!localStorage.getItem(`key_${currentProvider}`)) {
+  if (!PROVIDERS[currentProvider].noKey && !localStorage.getItem(`key_${currentProvider}`)) {
     settingsBody.classList.remove('hidden');
     chevron.classList.add('open');
   }
@@ -414,10 +445,10 @@
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
 
-    const provider  = providerSel.value;
-    const apiKey    = localStorage.getItem(`key_${provider}`) || apiKeyInput.value.trim();
-    const baseUrl   = localStorage.getItem(`baseUrl_${provider}`) || baseUrlInput.value.trim();
-    const model     = localStorage.getItem(`model_${provider}`) || modelInput.value.trim();
+    const provider = providerSel.value;
+    const apiKey   = localStorage.getItem(`key_${provider}`) || apiKeyInput.value.trim();
+    const baseUrl  = localStorage.getItem(`baseUrl_${provider}`) || baseUrlInput.value.trim();
+    const model    = localStorage.getItem(`model_${provider}`) || modelInput.value.trim();
 
     if (!apiKey) {
       statusEl.innerHTML = '<span style="color:var(--red)">Please save an API key in the settings panel above.</span>';
@@ -433,37 +464,58 @@
     outputCard.style.display = 'none';
     outputEl.innerHTML = '';
     submitBtn.disabled = true;
-    statusEl.innerHTML = '<span class="spinner"></span> Scraping pages… this takes 10–20 seconds';
 
-    const payload = {
+    const scrapePayload = {
       url:                 document.getElementById('url').value.trim(),
       institution:         document.getElementById('institution').value.trim(),
       lang:                document.querySelector('input[name="lang"]:checked').value,
       preset:              presetSel.value,
       doc_type:            docTypeSel.value,
       custom_instructions: document.getElementById('custom_instructions').value.trim(),
-      api_key:             apiKey,
-      base_url:            baseUrl,
-      model:               model,
     };
     const docTypeLabel = docTypeSel.options[docTypeSel.selectedIndex].text;
 
     try {
-      const response = await fetch('/generate', {
+      // ── Step 1: scrape on our server (no API key involved) ──
+      statusEl.innerHTML = '<span class="spinner"></span> Scraping pages… (10–20 s)';
+      const scrapeRes = await fetch('/scrape', {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify(payload),
+        body:    JSON.stringify(scrapePayload),
         signal:  abortCtrl.signal,
       });
+      if (!scrapeRes.ok) {
+        const err = await scrapeRes.json().catch(() => ({}));
+        throw new Error(err.error || scrapeRes.statusText);
+      }
+      const { system_prompt, user_prompt } = await scrapeRes.json();
 
-      if (!response.ok) {
-        const err = await response.json().catch(() => ({ error: response.statusText }));
-        throw new Error(err.error || response.statusText);
+      // ── Step 2: stream from LLM provider directly in browser ──
+      // Your API key goes straight to the provider — it never touches our server.
+      statusEl.innerHTML = '<span class="spinner"></span> Generating document…';
+      const llmRes = await fetch(`${baseUrl}/chat/completions`, {
+        method:  'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
+        body:    JSON.stringify({
+          model,
+          messages: [
+            { role: 'system', content: system_prompt },
+            { role: 'user',   content: user_prompt   },
+          ],
+          stream: true,
+        }),
+        signal: abortCtrl.signal,
+      });
+
+      if (!llmRes.ok) {
+        const errBody = await llmRes.json().catch(() => ({}));
+        const msg = errBody?.error?.message || llmRes.statusText;
+        if (llmRes.status === 401) throw new Error('Invalid API key. Please check your key in settings.');
+        if (llmRes.status === 429) throw new Error('Rate limit reached. Wait a moment and try again.');
+        throw new Error(`LLM error: ${msg}`);
       }
 
-      statusEl.innerHTML = '<span class="spinner"></span> Generating document…';
-
-      const reader  = response.body.getReader();
+      const reader  = llmRes.body.getReader();
       const decoder = new TextDecoder();
       let   buffer  = '';
 
@@ -473,18 +525,22 @@
 
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
-        buffer = lines.pop(); // keep incomplete last line
+        buffer = lines.pop();
 
         for (const line of lines) {
           if (!line.startsWith('data: ')) continue;
-          const data = line.slice(6);
+          const data = line.slice(6).trim();
           if (data === '[DONE]') { reader.cancel(); break; }
-          if (data.startsWith('[ERROR]')) throw new Error(data.slice(7));
-          rawMarkdown += data.replace(/\\n/g, '\n');
-          outputCard.style.display = 'block';
-          document.getElementById('output-title').textContent =
-            `${payload.institution} — ${docTypeLabel}`;
-          outputEl.innerHTML = marked.parse(rawMarkdown);
+          try {
+            const token = JSON.parse(data).choices?.[0]?.delta?.content || '';
+            if (token) {
+              rawMarkdown += token;
+              outputCard.style.display = 'block';
+              document.getElementById('output-title').textContent =
+                `${scrapePayload.institution} — ${docTypeLabel}`;
+              outputEl.innerHTML = marked.parse(rawMarkdown);
+            }
+          } catch (_) { /* skip malformed SSE chunks */ }
         }
       }
 

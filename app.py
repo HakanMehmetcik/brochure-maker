@@ -1,9 +1,10 @@
 import json
 import os
+import re
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
-from flask import Flask, Response, render_template, request, stream_with_context
-from openai import OpenAI
+from flask import Flask, jsonify, render_template, request
 
 from scraper import fetch_website_contents, fetch_website_links
 
@@ -173,11 +174,8 @@ SYSTEM_PROMPTS: dict[str, dict[str, dict[str, str]]] = {
 }
 
 # ---------------------------------------------------------------------------
-# Link selection — heuristic (no backend API key needed)
+# Link selection — heuristic (no LLM needed, no API key on server)
 # ---------------------------------------------------------------------------
-
-import re
-from urllib.parse import urlparse
 
 _PRESET_KEYWORDS: dict[str, list[str]] = {
     "university": [
@@ -187,27 +185,19 @@ _PRESET_KEYWORDS: dict[str, list[str]] = {
         "tuition", "fee", "fees", "curriculum", "department", "academic", "study",
         "institute", "enstitü", "lisansüstü", "bölüm", "harç", "burs",
     ],
-    "company": [
-        "about", "product", "products", "service", "services", "career", "careers",
-        "jobs", "team", "investor", "investors", "contact", "pricing", "price",
-        "solution", "solutions", "customer", "partner", "press", "mission", "values",
-    ],
-    "startup": [
-        "about", "product", "team", "investor", "careers", "jobs", "contact",
-        "pricing", "demo", "solution", "mission", "vision", "story",
-    ],
-    "ngo": [
-        "about", "program", "programs", "mission", "impact", "volunteer", "donate",
-        "donation", "partner", "contact", "report", "team", "initiative", "project",
-    ],
-    "government": [
-        "about", "service", "services", "program", "apply", "contact", "department",
-        "policy", "tender", "procurement", "announcement",
-    ],
-    "custom": ["about", "contact", "team", "service", "product", "program"],
+    "company":    ["about", "product", "products", "service", "services", "career", "careers",
+                   "jobs", "team", "investor", "investors", "contact", "pricing", "solution",
+                   "customer", "partner", "press", "mission"],
+    "startup":    ["about", "product", "team", "investor", "careers", "jobs", "contact",
+                   "pricing", "demo", "solution", "mission", "vision", "story"],
+    "ngo":        ["about", "program", "programs", "mission", "impact", "volunteer", "donate",
+                   "donation", "partner", "contact", "report", "team", "initiative", "project"],
+    "government": ["about", "service", "services", "program", "apply", "contact", "department",
+                   "policy", "tender", "procurement", "announcement"],
+    "custom":     ["about", "contact", "team", "service", "product", "program"],
 }
 
-_EXCLUDE_PATTERNS = re.compile(
+_EXCLUDE = re.compile(
     r"(login|signin|signup|register|/auth/|cookie|/privacy|/terms|/tos"
     r"|sitemap|/feed|/rss|\.css|\.js|\.png|\.jpg|\.jpeg|\.gif|\.svg"
     r"|\.ico|\.zip|facebook\.com|twitter\.com|instagram\.com"
@@ -216,82 +206,46 @@ _EXCLUDE_PATTERNS = re.compile(
 )
 
 
-def _score_link(url: str, keywords: list[str]) -> int:
-    path = urlparse(url).path.lower()
-    return sum(1 for kw in keywords if kw in path)
-
-
 def select_relevant_links(url: str, preset: str) -> list[dict]:
-    keywords = _PRESET_KEYWORDS.get(preset, _PRESET_KEYWORDS["custom"])
-    all_links = fetch_website_links(url)
+    keywords  = _PRESET_KEYWORDS.get(preset, _PRESET_KEYWORDS["custom"])
     base_host = urlparse(url).netloc
+    seen, scored = set(), []
 
-    scored = []
-    seen = set()
-    for link in all_links:
-        if _EXCLUDE_PATTERNS.search(link):
+    for link in fetch_website_links(url):
+        if _EXCLUDE.search(link):
             continue
         if urlparse(link).netloc != base_host:
             continue
         if link in seen:
             continue
         seen.add(link)
-        score = _score_link(link, keywords)
+        path  = urlparse(link).path.lower()
+        score = sum(1 for kw in keywords if kw in path)
         if score > 0:
             scored.append((score, link))
 
     scored.sort(reverse=True)
-    return [{"url": lnk, "type": urlparse(lnk).path.strip("/").split("/")[-1] or "page"}
-            for _, lnk in scored[:8]]
+    return [
+        {"url": lnk, "type": urlparse(lnk).path.strip("/").split("/")[-1] or "page"}
+        for _, lnk in scored[:8]
+    ]
 
-
-# ---------------------------------------------------------------------------
-# Context builder
-# ---------------------------------------------------------------------------
 
 def build_context(url: str, preset: str, max_chars: int = 20_000) -> str:
     parts = [f"## Main page\n\n{fetch_website_contents(url, max_per_page=4_000)}"]
     for link in select_relevant_links(url, preset):
         content = fetch_website_contents(link["url"], max_per_page=2_500)
-        label = link["type"].replace("-", " ").replace("_", " ").title()
+        label   = link["type"].replace("-", " ").replace("_", " ").title()
         parts.append(f"## {label}\n\n{content}")
     return "\n\n---\n\n".join(parts)[:max_chars]
 
 
-# ---------------------------------------------------------------------------
-# Prompt helpers
-# ---------------------------------------------------------------------------
-
 def get_system_prompt(preset: str, doc_type: str, lang: str, custom_instructions: str) -> str:
     if preset == "custom":
         rules = _RULES_EN if lang == "en" else _RULES_TR
-        base = custom_instructions.strip() or "Write a professional document about this organization."
+        base  = custom_instructions.strip() or "Write a professional document about this organization."
         return f"{base}\n\n{rules}"
     return SYSTEM_PROMPTS[preset][lang][doc_type]
-
-
-def stream_brochure(institution, url, preset, doc_type, lang, custom_instructions, api_key, base_url, model):
-    client = OpenAI(api_key=api_key, base_url=base_url)
-    system_prompt = get_system_prompt(preset, doc_type, lang, custom_instructions)
-    context = build_context(url, preset)
-
-    if lang == "tr":
-        user_prompt = f"Kurum: {institution}\nWeb sitesi: {url}\n\nAşağıdaki kazınan içeriği kullanarak belgeyi yazın.\n\n{context}"
-    else:
-        user_prompt = f"Institution: {institution}\nWebsite: {url}\n\nUse the scraped content below to write the document.\n\n{context}"
-
-    stream = client.chat.completions.create(
-        model=model,
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user",   "content": user_prompt},
-        ],
-        stream=True,
-    )
-    for chunk in stream:
-        delta = chunk.choices[0].delta.content or ""
-        if delta:
-            yield delta
 
 
 # ---------------------------------------------------------------------------
@@ -303,48 +257,50 @@ def index():
     return render_template("index.html", preset_config=json.dumps(PRESET_CONFIG))
 
 
-@app.route("/generate", methods=["POST"])
-def generate():
+@app.route("/scrape", methods=["POST"])
+def scrape():
+    """
+    Scrape the target website and return the system + user prompts as JSON.
+    The client calls the LLM provider directly — this server never sees the API key.
+    """
     data = request.get_json(force=True) or {}
 
-    url          = data.get("url", "").strip()
-    institution  = data.get("institution", "").strip()
-    lang         = data.get("lang", "en")
-    preset       = data.get("preset", "university")
-    doc_type     = data.get("doc_type", "")
+    url                 = data.get("url", "").strip()
+    institution         = data.get("institution", "").strip()
+    lang                = data.get("lang", "en")
+    preset              = data.get("preset", "university")
+    doc_type            = data.get("doc_type", "")
     custom_instructions = data.get("custom_instructions", "")
-    api_key      = data.get("api_key", "").strip()
-    base_url     = data.get("base_url", "https://api.deepseek.com/v1").strip()
-    model        = data.get("model", "deepseek-chat").strip()
 
     if not url or not institution:
-        return {"error": "Missing url or institution"}, 400
-    if not api_key:
-        return {"error": "Missing API key"}, 400
+        return jsonify(error="Missing url or institution"), 400
 
-    lang   = lang   if lang   in ("en", "tr")          else "en"
-    preset = preset if preset in PRESET_CONFIG          else "university"
+    lang   = lang   if lang   in ("en", "tr")   else "en"
+    preset = preset if preset in PRESET_CONFIG   else "university"
 
     valid_types = [v for v, _ in PRESET_CONFIG[preset]["doc_types"]]
     if doc_type not in valid_types:
         doc_type = valid_types[0]
 
-    def event_stream():
-        try:
-            for token in stream_brochure(
-                institution, url, preset, doc_type, lang,
-                custom_instructions, api_key, base_url, model,
-            ):
-                yield f"data: {token.replace(chr(10), chr(92)+'n')}\n\n"
-        except Exception as exc:
-            yield f"data: [ERROR] {exc}\n\n"
-        yield "data: [DONE]\n\n"
+    try:
+        context       = build_context(url, preset)
+        system_prompt = get_system_prompt(preset, doc_type, lang, custom_instructions)
 
-    return Response(
-        stream_with_context(event_stream()),
-        content_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+        if lang == "tr":
+            user_prompt = (
+                f"Kurum: {institution}\nWeb sitesi: {url}\n\n"
+                f"Aşağıdaki kazınan içeriği kullanarak belgeyi yazın.\n\n{context}"
+            )
+        else:
+            user_prompt = (
+                f"Institution: {institution}\nWebsite: {url}\n\n"
+                f"Use the scraped content below to write the document.\n\n{context}"
+            )
+
+        return jsonify(system_prompt=system_prompt, user_prompt=user_prompt)
+
+    except Exception as exc:
+        return jsonify(error=str(exc)), 500
 
 
 if __name__ == "__main__":

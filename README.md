@@ -30,16 +30,25 @@ Built specifically for **universities and schools** generating calls for applica
 ## How it works
 
 ```
-User's browser
-  ├── enters their own LLM API key (stored in localStorage, never on server)
-  ├── submits URL + settings
-  └── request hits the Flask backend
-          ├── scrapes the main page + up to 8 relevant sub-pages
-          ├── builds a context string (up to 20 000 chars)
-          └── streams the LLM response back token by token
+Step 1 — Scraping (our server)
+  Browser → POST /scrape (no API key) → Flask scrapes up to 9 pages → returns prompts as JSON
+
+Step 2 — Generation (your browser → LLM provider directly)
+  Browser → POST to DeepSeek / OpenAI / Groq with your key → streams response back
 ```
 
-The server **never stores** your API key. It is sent per-request over HTTPS and used only for that generation.
+Your API key is stored only in your browser's `localStorage` and sent **directly to the LLM provider** — it never touches our server at all.
+
+## Security & privacy
+
+| What happens to your API key | Answer |
+|---|---|
+| Stored on our server? | **No** |
+| Sent to our server? | **No** — goes directly from your browser to DeepSeek/OpenAI/Groq |
+| Stored in your browser? | Yes, in `localStorage` so you don't have to re-enter it |
+| Can we see your generated content? | No — generation happens between your browser and the LLM provider |
+
+The only data our server receives is the **target URL** and document settings (preset, language, etc.) — enough to scrape the site and build the prompt. Nothing else.
 
 ---
 
@@ -50,7 +59,31 @@ The server **never stores** your API key. It is sent per-request over HTTPS and 
 | **DeepSeek** (recommended) | `deepseek-chat` | ~$0.07 / M tokens |
 | OpenAI | `gpt-4o-mini` | ~$0.15 / M tokens |
 | Groq | `llama-3.3-70b-versatile` | Free tier available |
+| **Ollama (local)** | `llama3.2` | **Free — runs on your machine** |
 | Custom | any OpenAI-compatible API | — |
+
+### Using Ollama (fully local, no API key, no cost)
+
+[Ollama](https://ollama.com) lets you run open-source models on your own machine. BrochureAI detects it automatically — no API key required.
+
+```bash
+# 1. Install Ollama
+brew install ollama          # macOS
+# or download from https://ollama.com
+
+# 2. Pull a model
+ollama pull llama3.2         # fast, good quality
+ollama pull mistral          # alternative
+ollama pull qwen2.5          # strong multilingual (good for Turkish)
+
+# 3. Start Ollama (if not already running)
+ollama serve
+
+# 4. In BrochureAI settings → select "Ollama (local)" → pick your model
+```
+
+> **Note:** Ollama only works when running BrochureAI **locally** (`python app.py`).  
+> The deployed version at `brochureai.onrender.com` cannot reach your local machine.
 
 ---
 
